@@ -1,0 +1,18 @@
+# Python environment
+.venv/
+
+# Secret files
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Test cache
+.pytest_cache/
+
+# Logs
+logs/*.log
+
+# Editor files
+.vscode/
