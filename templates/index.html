@@ -1,0 +1,623 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SecureRAG | Document Assistant</title>
+
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+
+<div class="container">
+
+    <header>
+        <h1>SecureRAG</h1>
+        <p>AI-Powered Document Question Answering</p>
+    </header>
+
+    <main>
+
+        <form method="POST">
+
+            <label for="question">
+                Ask a question about your documents
+            </label>
+
+            <textarea
+                id="question"
+                name="question"
+                placeholder="Enter your question..."
+                required>{{ question }}</textarea>
+
+            <button type="submit">Ask SecureRAG</button>
+
+        </form>
+
+        {% if result %}
+
+        <section class="answer">
+
+            <h2>Generated Answer</h2>
+
+            <p>{{ result.answer }}</p>
+
+            {% if result.status == "success" %}
+
+                <h3>Citation Validation</h3>
+
+                <p>
+                    Status:
+                    {{ "Passed" if result.citation_result.is_valid
+                       else "Failed" }}
+                </p>
+
+                <p>
+                    Valid citations:
+                    {{ result.citation_result.valid_citations }}
+                </p>
+
+                <p>
+                    Invalid citations:
+                    {{ result.citation_result.invalid_citations }}
+                </p>
+
+                <h3>Semantic Verification</h3>
+
+                <p>Status: {{ result.semantic_result.status }}</p>
+
+                {% for item in result.semantic_result.results %}
+
+                    <div class="source-card">
+                        <p><strong>Claim:</strong> {{ item.claim }}</p>
+                        <p><strong>Citation:</strong> {{ item.citation }}</p>
+                        <p><strong>Supported:</strong> {{ item.supported }}</p>
+                        <p><strong>Reason:</strong> {{ item.reason }}</p>
+                    </div>
+
+                {% endfor %}
+
+                <h3>Retrieved Sources</h3>
+
+                {% for source in result.retrieved_sources %}
+
+                    <div class="source-card">
+                        <p><strong>Document:</strong> {{ source.source }}</p>
+                        <p><strong>Page:</strong> {{ source.page }}</p>
+                        <p><strong>Chunk ID:</strong> {{ source.chunk_id }}</p>
+                        <p><strong>Score:</strong> {{ "%.3f"|format(source.score) }}</p>
+                    </div>
+
+                {% endfor %}
+
+            {% elif result.security_alert %}
+
+                <h3>Security Alert</h3>
+                <p>{{ result.security_alert }}</p>
+
+            {% endif %}
+
+        </section>
+
+        {% endif %}
+
+    </main>
+
+</div>
+
+
+<!-- DOCUMENT UPLOAD SECTION -->
+
+<div class="upload-section">
+
+    <h2>Upload Your Document</h2>
+
+    <p>Upload a PDF or TXT file to get started.</p>
+
+    <div id="uploadMessage" role="status"></div>
+
+    <form id="uploadForm"
+          action="{{ url_for('upload_document') }}"
+          method="POST"
+          enctype="multipart/form-data">
+
+        <input
+            type="file"
+            id="document"
+            name="document"
+            accept=".pdf,.txt"
+            required
+        >
+
+        <button type="submit" id="uploadButton">
+            Upload Document
+        </button>
+
+    </form>
+
+
+    <!-- PROGRESS SECTION -->
+
+    <div id="progressContainer" hidden>
+
+        <h3>1. File Upload</h3>
+
+        <p id="fileUploadText">Waiting for upload...</p>
+
+        <progress
+            id="fileUploadProgress"
+            value="0"
+            max="100">
+        </progress>
+
+
+        <h3>2. Document Processing</h3>
+
+        <p id="progressText">Preparing document...</p>
+
+        <progress
+            id="uploadProgress"
+            value="0"
+            max="100">
+        </progress>
+
+        <button
+            type="button"
+            id="cancelUploadButton">
+            Cancel Upload
+        </button>
+
+    </div>
+
+</div>
+
+
+<!-- UPLOADED DOCUMENTS -->
+
+<section class="documents-section">
+
+    <h2>Uploaded Documents</h2>
+
+    {% if documents %}
+
+        {% for document in documents %}
+
+            <div class="document-item">
+
+                <div>
+                    <strong>{{ document.name }}</strong>
+                    <p>{{ document.size }} KB</p>
+                </div>
+
+                <form
+                    action="{{ url_for('delete_document', filename=document.name) }}"
+                    method="POST"
+                    onsubmit="return confirm('Are you sure you want to delete this document?');"
+                >
+                    <button type="submit">Delete</button>
+                </form>
+
+            </div>
+
+        {% endfor %}
+
+    {% else %}
+
+        <p>No documents uploaded yet.</p>
+
+    {% endif %}
+
+</section>
+
+
+<!-- UPLOAD JAVASCRIPT -->
+
+<script>
+
+const uploadForm = document.getElementById("uploadForm");
+
+const uploadButton = document.getElementById("uploadButton");
+
+const cancelButton = document.getElementById("cancelUploadButton");
+
+const progressContainer = document.getElementById("progressContainer");
+
+const fileUploadProgress = document.getElementById("fileUploadProgress");
+
+const fileUploadText = document.getElementById("fileUploadText");
+
+const progressBar = document.getElementById("uploadProgress");
+
+const progressText = document.getElementById("progressText");
+
+const uploadMessage = document.getElementById("uploadMessage");
+
+const fileInput = document.getElementById("document");
+
+
+let progressInterval = null;
+
+let currentJobId = null;
+
+
+// Terminal upload states.
+const terminalStates = [
+    "completed",
+    "failed",
+    "cancelled",
+    "quota_exceeded"
+];
+
+
+// Reset the upload interface.
+function resetUploadInterface() {
+
+    if (progressInterval) {
+        clearInterval(progressInterval);
+        progressInterval = null;
+    }
+
+    currentJobId = null;
+
+    uploadButton.disabled = false;
+
+    cancelButton.hidden = true;
+    cancelButton.disabled = true;
+
+    fileUploadProgress.value = 0;
+    progressBar.value = 0;
+
+    fileUploadText.textContent = "Waiting for upload...";
+    progressText.textContent = "Waiting for document...";
+
+}
+
+
+// Show a finished upload state.
+function finishUpload(status, message) {
+
+    if (progressInterval) {
+        clearInterval(progressInterval);
+        progressInterval = null;
+    }
+
+    uploadButton.disabled = false;
+
+    cancelButton.disabled = true;
+    cancelButton.hidden = true;
+
+    currentJobId = null;
+
+    uploadMessage.textContent = message;
+
+    if (status === "completed") {
+
+        fileUploadProgress.value = 100;
+        progressBar.value = 100;
+
+        fileUploadText.textContent = "File uploaded successfully.";
+
+        progressText.textContent = "Document processing completed.";
+
+        // Refresh the document list.
+        setTimeout(function() {
+            location.reload();
+        }, 1500);
+
+    }
+
+    else if (status === "quota_exceeded") {
+
+        progressText.textContent = "Document processing stopped.";
+
+        uploadMessage.textContent =
+            "Gemini daily embedding quota has been exhausted. " +
+            "Your upload was not completed. Please try again after the quota resets.";
+
+    }
+
+    else if (status === "cancelled") {
+
+        progressText.textContent = "Document processing cancelled.";
+
+    }
+
+    else {
+
+        progressText.textContent = "Document processing failed.";
+
+    }
+
+}
+
+
+// Start a new upload.
+uploadForm.addEventListener("submit", function(event) {
+
+    event.preventDefault();
+
+    if (!fileInput.files.length) {
+
+        uploadMessage.textContent = "Please select a document.";
+
+        return;
+    }
+
+    // Clear any previous upload state.
+    resetUploadInterface();
+
+    uploadMessage.textContent = "";
+
+    progressContainer.hidden = false;
+
+    uploadButton.disabled = true;
+
+    cancelButton.hidden = false;
+    cancelButton.disabled = true;
+
+    fileUploadProgress.value = 0;
+    progressBar.value = 0;
+
+    fileUploadText.textContent = "Uploading document...";
+
+    progressText.textContent = "Waiting for file upload...";
+
+
+    const xhr = new XMLHttpRequest();
+
+    xhr.open("POST", uploadForm.action);
+
+
+    // Track actual file-transfer progress.
+    xhr.upload.addEventListener("progress", function(event) {
+
+        if (event.lengthComputable) {
+
+            const percent = Math.round(
+                (event.loaded / event.total) * 100
+            );
+
+            fileUploadProgress.value = percent;
+
+            fileUploadText.textContent =
+                `Uploading file... (${percent}%)`;
+
+        }
+
+    });
+
+
+    // Server response after file transfer.
+    xhr.onload = function() {
+
+        let data;
+
+        try {
+
+            data = JSON.parse(xhr.responseText);
+
+        }
+
+        catch (error) {
+
+            finishUpload(
+                "failed",
+                `Invalid server response (HTTP ${xhr.status}). ` +
+                xhr.responseText.substring(0, 200)
+            );
+
+            return;
+        }
+
+
+        if (xhr.status < 200 || xhr.status >= 300) {
+
+            finishUpload(
+                "failed",
+                data.error || data.message || "Upload request failed."
+            );
+
+            return;
+        }
+
+
+        if (!data.job_id) {
+
+            finishUpload(
+                "failed",
+                data.error || data.message ||
+                "Server did not return an upload job ID."
+            );
+
+            return;
+        }
+
+
+        // File transfer has finished.
+        fileUploadProgress.value = 100;
+
+        fileUploadText.textContent = "File uploaded successfully.";
+
+
+        currentJobId = data.job_id;
+
+        progressBar.value = 0;
+
+        progressText.textContent = "Preparing document processing...";
+
+        cancelButton.disabled = false;
+
+
+        // Start checking embedding progress.
+        checkUploadProgress();
+
+        progressInterval = setInterval(
+            checkUploadProgress,
+            2000
+        );
+
+    };
+
+
+    xhr.onerror = function() {
+
+        finishUpload(
+            "failed",
+            "Network error. Could not contact the server."
+        );
+
+    };
+
+
+    xhr.send(new FormData(uploadForm));
+
+});
+
+
+// Check document-processing progress.
+async function checkUploadProgress() {
+
+    if (!currentJobId) {
+        return;
+    }
+
+    const jobId = currentJobId;
+
+    try {
+
+        const response = await fetch(
+            `/upload-status/${jobId}`
+        );
+
+        const data = await response.json();
+
+
+        if (!response.ok) {
+
+            throw new Error(
+                data.error || data.message ||
+                "Could not check processing status."
+            );
+
+        }
+
+
+        // Ignore a response belonging to an older upload.
+        if (currentJobId !== jobId) {
+            return;
+        }
+
+
+        const total = data.total || 0;
+
+        const completed = data.completed || 0;
+
+        const percentage = total > 0
+            ? Math.round((completed / total) * 100)
+            : 0;
+
+
+        progressBar.value = percentage;
+
+        progressText.textContent =
+            `${data.message} (${completed}/${total} chunks, ${percentage}%)`;
+
+
+        // Stop polling when processing ends.
+        if (terminalStates.includes(data.status)) {
+
+            finishUpload(
+                data.status,
+                data.message || "Document processing finished."
+            );
+
+        }
+
+    }
+
+    catch (error) {
+
+        if (currentJobId !== jobId) {
+            return;
+        }
+
+        finishUpload(
+            "failed",
+            error.message
+        );
+
+    }
+
+}
+
+
+// Cancel upload.
+cancelButton.addEventListener("click", async function() {
+
+    if (!currentJobId) {
+        return;
+    }
+
+    const jobId = currentJobId;
+
+    cancelButton.disabled = true;
+
+    uploadMessage.textContent = "Requesting cancellation...";
+
+
+    try {
+
+        const response = await fetch(
+            `/cancel-upload/${jobId}`,
+            {
+                method: "POST"
+            }
+        );
+
+        const data = await response.json();
+
+
+        if (!response.ok) {
+
+            uploadMessage.textContent =
+                data.message || data.error ||
+                "Could not cancel upload.";
+
+            // Keep polling to detect the actual job state.
+            cancelButton.disabled = false;
+
+            return;
+        }
+
+
+        uploadMessage.textContent =
+            data.message || "Cancellation requested.";
+
+        // Keep checking until the server reports cancelled.
+        // The cancel button remains disabled during this time.
+
+    }
+
+    catch (error) {
+
+        uploadMessage.textContent =
+            "Cancellation request failed: " + error.message;
+
+        cancelButton.disabled = false;
+
+    }
+
+});
+
+
+// Initial interface state.
+resetUploadInterface();
+
+</script>
+
+
+</body>
+</html>
