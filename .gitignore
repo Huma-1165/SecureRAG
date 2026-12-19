@@ -39,3 +39,11 @@ Thumbs.db
 # Test-only malicious document
 /data/documents/malicious_test.txt
 /data/documents/kaust_university_knowledge.txt
+
+# Uploaded and private documents
+/data/documents/
+/data/uploads/
+/data/upload_temp/
+
+# Backup files
+*_backup.py

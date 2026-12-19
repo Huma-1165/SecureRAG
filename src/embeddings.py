@@ -33,3 +33,30 @@ def generate_embedding(text, task_type="RETRIEVAL_DOCUMENT"):
     vector = response.embeddings[0].values
 
     return vector
+def generate_embeddings(texts, task_type="RETRIEVAL_DOCUMENT"):
+
+    if not texts:
+        return []
+
+    response = client.models.embed_content(
+        model="gemini-embedding-001",
+        contents=texts,
+        config=types.EmbedContentConfig(
+            task_type=task_type,
+            output_dimensionality=3072
+        )
+    )
+
+    vectors = [
+        embedding.values
+        for embedding in response.embeddings
+    ]
+
+    if len(vectors) != len(texts):
+        raise ValueError("Embedding count does not match input count.")
+
+    for vector in vectors:
+        if vector is None or len(vector) != 3072:
+            raise ValueError("Invalid embedding dimension.")
+
+    return vectors
